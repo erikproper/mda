@@ -1,0 +1,93 @@
+-- @atlcompiler atl2006
+-- @path PIM=/mda-atl/metamodels/PimUML.ecore
+
+-- Helpers are not part of ATL; they are small functions defined for these rules.
+--
+-- Form:  helper context <Type> def : <name> : <ResultType> = <expression>;
+--   context PIM!Class  -> called on a class, e.g. c.hasKey ("self" = the class)
+--   no context         -> called as thisModule.<name>(...)
+--
+-- List operations:  select / reject  keep / remove matching elements
+--                   exists / forAll  at least one / all elements match
+--                   union            append two lists
+--
+-- ATL always evaluates both sides of "and"/"or", so values that may be missing
+-- are checked with "if ... then ... else ... endif".
+
+library PimUML2RelationalHelpers;
+
+-- ---------------------------------------------------------------------------
+-- General
+-- ---------------------------------------------------------------------------
+
+-- Top element of the PIM, gives access to all model elements.
+helper def : root : PIM!PimModel =
+    PIM!PimModel.allInstances()->any(m | true);
+
+-- Naming convention: CarGroup -> car_group
+helper context String def : snake : String =
+    self.regexReplaceAll('([a-z0-9])([A-Z])', '$1_$2')
+        .regexReplaceAll('([A-Z]+)([A-Z][a-z])', '$1_$2')
+        .toLower();
+
+-- pimUML type -> SQL type. Enumerations get their S1 enum type,
+-- unknown types become TEXT.
+helper def : sqlType(t : String) : String =
+    if t.oclIsUndefined() then 'TEXT'
+    else if thisModule.root.enumerations->exists(e | e.name = t) then t.snake + '_enum'
+    else if t.toLower() = 'integer' then 'INTEGER'
+    else if t.toLower() = 'boolean' then 'BOOLEAN'
+    else if t.toLower() = 'date' or t.toLower() = 'datetime' then 'TIMESTAMP'
+    else if t.toLower() = 'number' or t.toLower() = 'decimal' or t.toLower() = 'real' then 'NUMERIC'
+    else 'TEXT'
+    endif endif endif endif endif endif;
+
+-- ---------------------------------------------------------------------------
+-- Attributes and classes
+-- ---------------------------------------------------------------------------
+
+-- Attribute typed with a user-defined DataType? Handled by S6, not S4.
+helper context PIM!Property def : isDataTypeTyped : Boolean =
+    thisModule.root.dataTypes->exists(d | d.name = self.type);
+
+-- Class has an ID attribute? Then it becomes the primary key,
+-- otherwise an "id" column is added.
+helper context PIM!Class def : hasKey : Boolean =
+    self.ownedAttributes->exists(p | p.isID);
+
+-- Everything that becomes a column of the class table, in order:
+--   attributes (S4, S5) | generalization (S7) | 1:1 and 1:n associations (S8)
+--   | MERODE lifecycle (S10)
+-- ATL replaces each element with the column its own rule created
+-- (a rule cannot add columns to a table created by another rule).
+helper context PIM!Class def : columnSources : Sequence(OclAny) =
+    self.ownedAttributes->reject(p | p.isDerived)
+    ->union(thisModule.root.generalizations->select(g | g.child = self.name))
+    ->union(thisModule.root.associations->select(a |
+            if a.isNM then false else a.manyEnd.type = self.name endif))
+    ->union(thisModule.root.stateMachines->select(sm |
+            sm.isMerode and sm.entityType = self.name));
+
+-- ---------------------------------------------------------------------------
+-- Associations and lifecycles (only used inside columnSources)
+-- ---------------------------------------------------------------------------
+
+-- Upper bound of an association end is "*".
+helper context PIM!AssociationEnd def : isMany : Boolean =
+    if self.upper.oclIsUndefined() then false else self.upper = '*' endif;
+
+-- Both ends are "*" (n:m): gets its own table (S9), no foreign key.
+helper context PIM!Association def : isNM : Boolean =
+    self.memberEnds->forAll(e | e.isMany);
+
+-- "Many" end of a 1:1 / 1:n association; the foreign key goes there.
+helper context PIM!Association def : manyEnd : PIM!AssociationEnd =
+    if self.memberEnds->first().isMany then self.memberEnds->first()
+    else self.memberEnds->last() endif;
+
+-- MERODE lifecycle (no region bound to an event) vs. DEMO state machine
+-- (one region per event, needs no rule, S11).
+helper context PIM!StateMachine def : isMerode : Boolean =
+    self.regions->notEmpty()
+    and self.regions->forAll(r |
+        if r.forEvent.oclIsUndefined() then true else r.forEvent = '' endif);

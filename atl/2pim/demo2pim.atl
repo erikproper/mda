@@ -1,0 +1,345 @@
+
+module DEMOFM2pimUML;
+
+rule init {
+    from
+        fM : demo-schema!DEMOFactModel
+    to
+        pM : pimUMLModel
+}
+
+-- Match such that the DemoValueType is categorical
+
+-- Value type - user-declared, categorical
+rule a1 {
+    from
+        t : demo-schema!DemoValueType (
+            t.kind = 'categorical'
+        )
+    to
+        e : pimuml-schema!Enumeration (
+            e.name <- t.name
+            e.literals <- t.literals
+        )
+}
+
+-- Value type - user-declared, non-categorical 
+rule a2 {
+    from
+        t : demo-schema!DemoValueType (
+            t.kind = 'non-categorical'
+        )
+    to
+        d : pimuml-schema!DataType (
+            d.kind = thisModule.mapDataTypes(t.kind)
+        )
+}
+
+helper def: mapDataTypes(type : String) : String =
+    if type = 'Time' then
+        'DateTime'
+    else if type = 'Duration' then
+        'Integer'
+    else if type = 'Amount' then
+        'Real'
+    else if type = 'Mass' then
+        'Real'
+    else if type = 'Length' then
+        'Real'
+    else if type = 'Area' then
+        'Real'
+    else if type = 'Volume' then
+        'Real'
+    else if type = 'Velocity' then
+        'Real'
+    else if type = 'Temperature' then
+        'Real'
+    else if type = 'Number' then
+        'Integer'
+    else if type = 'True Value' then
+        'Boolean'
+    else if type = 'Sort' then
+        'Enumeration'
+    else
+        type
+    endif endif endif endif endif endif endif endif endif endif endif endif;
+
+
+-- Declared entity type 
+rule a3 {
+    from
+        e : demo-schema!EntityType (e.isDerived = true)
+    to
+        lI : pimuml-schema!Property (
+            iL.name <- e.name.concat('ID') 
+        ),
+        c : pimuml-schema!Class (
+            c.name <- e.name
+            c.ownedAttributes -> including(iL)
+        ),
+        sM : demo-schema!StateMachine (
+            sM.name <- e.name
+        )
+}
+
+-- Derived entity type
+rule a4 {
+    from
+        e : demo-schema!EntityType (e.isDerived = false)
+    to
+        c : pimuml-schema!Class (
+            c.name <- e.name
+        ),
+        sM : demo-schema!StateMachine (
+            sM.name <- e.name
+        )
+}
+
+-- Attribute type 
+rule a5 {
+    from
+        aT : demo-schema!AttributeType
+    to
+        p : pimuml-schema!Property (
+            p.name <- aT.name -- TO CAMEL CASE
+            p.type <- thisModule.mapDataTypes(aT.type)
+        )
+}
+
+-- Event type
+rule a6 {
+    from
+        eT : demo-schema!DemoEventType
+    to
+        -- Boolean attribute
+        b : pimuml-schema!Event (
+            b.name <- eT.name
+            b.type <- 'Boolean'
+            b.defaultValue <- 'false'
+            b.class <- thisModule.resolveTemp(eT.entityType, 'c')
+        ),
+        -- State machine region
+        iS : pimuml-schema!Pseudostate (
+            iS.kind <- 'initial'
+        ),
+        -- States
+        tS : pimuml-schema!State (
+            tS.name <- 'true'
+        ),
+        fS : pimuml-schema!State (
+            fS.name <- 'false'
+        ),
+        -- Trigger (NOT in Thorben's thesis)
+        tR : pimuml-schema!cEvent (
+            tR.name <- 'TK'.concat(eT.transactionNo)
+            tR.transactionKind <- 'TK'.concat(eT.transactionNo)
+            tR.intension <- 'ac'
+        )
+        -- Transition (from initial state to false state)
+        tNI : pimuml-schema!Transition (
+            tNI.source <- iS
+            tNI.target <- fS
+        )
+        -- Transition (from false state to true state)
+        tNF : pimuml-schema!Transition (
+            tNF.trigger <- tR
+            tNF.source <- fS
+            tNF.target <- tS
+        )
+        r : pimuml-schema!Region (
+            r.name <- eT.name
+            r.subvertex <- Bag{iS, tS, fS}
+            r.transition <- Bag{tNI, tNF}
+            r.stateMachine <- thisModule.resolveTemp(eT.entityType, 'sM')
+        )
+        -- Assign the region to the already created state machine
+}
+
+-- Specialization of entity type with event type (without derivation rule)
+rule a7 {
+    from
+        sP : demo-schema!Specialization (
+            sP.parent.oclIsTypeOf(demo-schema!EntityType) and
+            sP.child.isDerived = true and
+            sP.child.derivationExpression.oclIsUndefined()
+            )
+    to
+        lI : pimuml-schema!Property (
+            iL.name <- sP.child.name.concat('ID')
+            iL.type <- 'Int' -- TODO is this correct?
+        )
+        -- Property (parent)
+        pP : pimuml-schema!Property (
+            pP.name <- 'parent'
+            pP.class <- thisModule.resolveTemp(sP.child.entityType, 'c')
+        )
+        -- Assocation (child to parent)
+        aP : pimuml-schema!Assocation (
+            aP.memberEnd = Bag{thisModule.resolveTemp(sP.parent.entityType, 'c'), thisModule.resolveTemp(sP.child.entityType, 'c')}
+            aP.ownedEnd = thisModule.resolveTemp(sP.child.entityType, 'c')
+        )
+}
+
+-- Specialization of value type with event type + Property
+rule a8 {
+    from
+        vT : demo-schema!DemoValueType,
+        eT : demo-schema!DemoEntityType (name = ''),
+        r1 : demo-schema!Role,
+        r2 : demo-schema!Role,
+        pT : demo-schema!PropertyType ( pT.roles.includes(r1) and pT.roles.includes(r2) )
+    to:
+        aE1 : pimuml-schema!AssociationEnd (
+            aE1.name <- r1.name
+            aE1.type <- thisModule.resolveTemp(eT.entityType, 'c')
+        ),
+        aE2 : pimuml-schema!AssociationEnd (
+            aE2.name <- r2.name
+            aE2.type <- thisModule.resolveTemp(eT.entityType, 'c')
+        ),
+        aC : pimuml-schema!AssociationClass (
+            aC.name <- vT.name.concat(eT.name)
+            aC.memberEnds <- Bag{aE1, aE2}
+        )
+}
+
+-- Specialization of entity type with derivation rule
+rule a9 {
+    from
+        p : demo-schema!DemoEnityType,
+        c : demo-schema!DemoEnityType ( c.isDerived = true and not c.derivationExpression.oclIsUndefined() ),
+        s : demo-schema!Specialization ( s.parent = p and s.child = c)
+    to:
+        -- Parent relationship (class)
+        -- Property (parent)
+        pP : pimuml-schema!Property (
+            pP.name <- 'parent'
+            pP.class <- thisModule.resolveTemp(sP.child.entityType, 'c')
+        )
+        -- Assocation (child to parent)
+        aP : pimuml-schema!Assocation (
+            aP.memberEnd = Bag{thisModule.resolveTemp(sP.parent.entityType, 'c'), thisModule.resolveTemp(sP.child.entityType, 'c')}
+            aP.ownedEnd = thisModule.resolveTemp(sP.child.entityType, 'c')
+        )
+        -- Logical Identifier (Specialization)
+        lIS : pimuml-schema!Property (
+            iLS.name <- sP.child.name.concat('ID')
+        )
+        -- Activity 
+        a : pimuml-schema!Activity (
+            a.name <- 'Create'.concat(c.name)
+        )
+        -- Parameter node
+        pN : pimuml-schema!ActivityParameterNode (
+            pN.type <- thisModule.resolveTemp(c.entityType, 'c')
+        )
+        -- Initial node
+        iN : pimuml-schema!InitialNode
+        -- Final node
+        fN : pimuml-schema!ActivityFinalNode
+        -- CreateObjectAction
+        cOA : pimuml-schema!CreateObjectAction
+        -- CreateLinkAction
+        cLA : pimuml-schema!CreateLinkAction
+        -- Output pin (COA)
+        oPCOA : pimuml-schema!OutputPin (
+            oPCOA.name <- parent.name.toLower()
+        )
+        -- Input pin (top of CLA)
+        iPCLA1 : pimuml-schema!InputPin
+        -- Input pin (left of CLA)
+        iPCLA2 : pimuml-schema!InputPin (
+            iPCLA2.name <- 'parent'
+        )
+        -- Control flow (inital to COA)
+        cF1 : pimuml-schema!ControlFlow (
+            cF1.source <- iN
+            cF1.target <- cOA
+        )
+        -- Control flow (CLA to final)
+        cF2 : pimuml-schema!ControlFlow (
+            cF2.source <- cLA
+            cF2.target <- fN
+        )
+        -- Object flow (param to CLA)
+        oF1 : pimuml-schema!ObjectFlow (
+            oF1.source <- pN
+            oF1.target <- cLA
+        )
+        -- Object flow (COA to CLA)
+        oF2 : pimuml-schema!ObjectFlow (
+            oF2.source <- cOA
+            oF2.target <- cLA
+        )
+}
+
+-- Generalization
+rule a10 {
+    from
+        aE : demo-schema!EntityType
+        cE : demo-schema!EntityType
+        g : demo-schema!Generalization (
+            g.isAGeneralization = aE and
+            g.of = cE
+        )
+    to
+        -- Get the abstract class and set it to isAbstract = true
+        -- Create the Generalization relationship
+        g : pimuml-schema!Generalization (
+            g.general <- thisModule.resolveTemp(aE, 'c')
+            g.specific <- thisModule.resolveTemp(cE, 'c')
+        )
+    do {
+        -- Update the isAbstract property of the general class (entity)
+        thisModule.resolveTemp(g.isAGeneralization, 'c').isAbstract <- true;
+    }
+}
+
+-- Aggregation
+rule a11 {
+    from
+        agg : demo-schema!Aggregation
+    to
+
+        -- derivation = aggregation for whole class (entity) (class diagram)
+        -- Identifier property in whole class corresponding to each part class (class diagram)
+        -- Association + Property shared aggregation (class diagram)
+        aggA : pimuml-schema!Association (
+
+        )
+        aggP : pimuml-schema!Property (
+            aggP.aggregation <- AggregationType.shared
+        )
+    do {
+        -- Update the derivation property of the general class (entity)
+        thisModule.resolveTemp(g.isAnAggregation, 'c').derivation <- DerivationKind.aggregation;
+    }
+}
+
+-- Property type + Cardinality laws 
+rule a12 {
+
+}
+
+-- NOTE: OUTSIDE SCOPE OF CURRENT RESEARCH
+helper def: toOCL(type : String) : String =
+    -- Do something...
+
+
+
+-- NOTES --
+-- eT.transactionNo is not in Thorben's DEMO schema
+-- Specialization is not in Thorben's DEMO schema
+-- Generalizatino is not in Thorben's DEMO schema
+-- Trigger is not an object in Thorben's pimUML schema
+-- Event is an extension of Property
+-- cEvent is an extension of Trigger
+-- Assumes that there exists an element Specialization that has parent and child
+-- FactType in Thorben's demo-schema data contract for DEMO is PropertyType in DEMO
+-- Rule a9 will not convert the derivation expression to OCL
+-- My assumption: The (presumanly MOF metamodel) of DEMO is assumed to be structured such that associations in the fact model are related to entity types via one-way relationships and the properties of these relationships are owned by the associations themselves
+-- DEMO Aggregation has properties isAnAggregation:EntityType and of:[EntityType]
+
+-- TODOs --
+-- How to created doubly navigable association with ATL between two newly created elements?
+-- Class is now Entity (after the addition of the stereotype)
